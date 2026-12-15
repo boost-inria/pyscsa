@@ -12,12 +12,23 @@ import numpy as np
 from typing import Tuple, Optional, Callable
 from dataclasses import dataclass
 import warnings
+from collections import OrderedDict
 from scipy.special import gamma
 from scipy.integrate import simpson
-from scipy.sparse import diags
-from scipy.linalg import eigh
-from sklearn.metrics import mean_squared_error
+from scipy.linalg import eigh, toeplitz
 import matplotlib.pyplot as plt
+
+
+# np.trapezoid only exists in NumPy >= 2.0 while the package declares
+# numpy >= 1.19; np.trapz is its pre-2.0 name.
+_trapezoid = getattr(np, "trapezoid", None) or getattr(np, "trapz")
+
+
+def _check_finite(name: str, arr: np.ndarray) -> None:
+    if arr.size == 0:
+        raise ValueError(f"{name} is empty")
+    if not np.all(np.isfinite(arr)):
+        raise ValueError(f"{name} contains NaN or infinite values")
 
 
 @dataclass
@@ -39,35 +50,55 @@ class SCSAResult:
 
 def simp_integral(y: np.ndarray, dt: float) -> np.ndarray:
     """
-    Compute numerical integral using composite Simpson's rule.
-    
-    Custom implementation that operates on a 2D array where each column
-    is integrated independently (suited for squared eigenfunctions).
-    
+    Composite Simpson's rule applied independently to each column of ``y``.
+
+    For an odd number of samples the classical 1-4-2-...-4-1 weights are used.
+    For an even number of samples Simpson's rule is applied to the first n-1
+    samples and the last interval is integrated with the three-point
+    (Cartwright) end correction ``dt/12 * (-y[n-3] + 8*y[n-2] + 5*y[n-1])``,
+    which is exact for quadratics and agrees with ``scipy.integrate.simpson``.
+
     Parameters
     ----------
     y : np.ndarray
-        2D array of shape (n, k) where each column is a discrete function
-        to integrate. Each y_i represents a discrete sample at time i*dt.
+        2D array of shape (n, k); each column is a function sampled with
+        uniform spacing ``dt``.
     dt : float
-        Sampling interval (spacing between discrete points).
-        
+        Sampling interval.
+
     Returns
     -------
     np.ndarray
-        1D array of shape (k,) with the integral value for each column.
+        1D array of shape (k,) with the integral of each column.
+
+    Notes
+    -----
+    Versions <= 1.1.2 used a hand-written recurrence that did not reproduce
+    Simpson's rule (it integrated a constant over n samples to a value that
+    differed from ``(n-1)*dt``). That recurrence is replaced here.
     """
+    y = np.asarray(y, dtype=float)
+    if y.ndim == 1:
+        y = y[:, None]
     n = y.shape[0]
-    if n > 1:
-        I = (1 / 3) * (y[0, :] + y[1, :]) * dt
-        for i in range(2, n):
-            if i % 2 == 0:
-                I += (1 / 3) * (y[i - 1, :] + y[i, :]) * dt
-            else:
-                I += (y[i - 1, :] + (1 / 3) * y[i, :]) * dt
-    else:
-        I = y[0, :] * dt
-    return I
+    if n == 1:
+        return y[0, :] * dt
+    if n == 2:
+        return 0.5 * dt * (y[0, :] + y[1, :])
+
+    def _simpson_odd(f):
+        m = f.shape[0]                      # odd, >= 3
+        w = np.ones(m)
+        w[1:-1:2] = 4.0
+        w[2:-1:2] = 2.0
+        return (dt / 3.0) * (w @ f)
+
+    if n % 2 == 1:
+        return _simpson_odd(y)
+    # even n >= 4: Simpson on the first n-1 samples + end correction
+    head = _simpson_odd(y[:-1, :])
+    tail = (dt / 12.0) * (-y[-3, :] + 8.0 * y[-2, :] + 5.0 * y[-1, :])
+    return head + tail
 
 
 def _curvature(v: np.ndarray) -> float:
@@ -134,12 +165,12 @@ class SCSABase:
         elif method == 'trapezoidal':
             psi = np.copy(eigenvecs)
             for i in range(psi.shape[1]):
-                norms_sq = np.sqrt(np.trapezoid(psi[:, i]**2, dx=dx))
+                norms_sq = np.sqrt(_trapezoid(psi[:, i]**2, dx=dx))
                 psi[:, i] /= norms_sq
             return psi
         else:
             raise ValueError(f"Unknown integration method: {method}. "
-                             "Use 'scipy' or 'custom'.")
+                             "Use 'scipy', 'custom' or 'trapezoidal'.")
         
         norms = np.sqrt(np.abs(norms_sq))
         # Avoid division by zero
@@ -164,12 +195,16 @@ class SCSABase:
         dict
             Dictionary containing MSE, RMSE, PSNR, and SNR metrics
         """
-        mse = mean_squared_error(original.flatten(), reconstructed.flatten())
+        original = np.asarray(original, dtype=float).ravel()
+        reconstructed = np.asarray(reconstructed, dtype=float).ravel()
+        mse = float(np.mean((original - reconstructed) ** 2))
         rmse = np.sqrt(mse)
         
         # PSNR calculation
         max_val = np.max(original)
-        psnr = 20 * np.log10(max_val / rmse) if rmse > 0 else float('inf')
+        if max_val <= 0:                       # peak undefined for non-positive data
+            max_val = np.ptp(original)         # fall back to the dynamic range
+        psnr = 20 * np.log10(max_val / rmse) if rmse > 0 and max_val > 0 else float('inf')
         
         # SNR calculation
         signal_power = np.mean(original**2)
@@ -216,34 +251,90 @@ class SCSA1D(SCSABase):
         n : int
             Size of the matrix
         fe : float, default=1.0
-            Sampling parameter
+            Sampling frequency; samples are spaced ``dx = 1/fe`` apart.
             
         Returns
         -------
         np.ndarray
-            Delta matrix for discretization
+            Matrix approximating d^2/dx^2 (spectrally exact for trigonometric
+            polynomials on the periodic grid), in units of 1/dx^2.
         """
         feh = 2 * np.pi / n
-        ex = np.kron(np.arange(n-1, 0, -1), np.ones((n, 1)))
-        
+        k = np.arange(1, n, dtype=float)               # |i - j|
+        sign = np.where(k % 2 == 0, 1.0, -1.0)         # (-1)**k
+        half = k * feh * 0.5
+        col = np.empty(n)                              # first column; matrix is symmetric Toeplitz
         if n % 2 == 0:
-            dx = -np.pi**2 / (3 * feh**2) - (1/6) * np.ones((n, 1))
-            test_bx = -(-1)**ex * 0.5 / (np.sin(ex * feh * 0.5)**2)
-            test_tx = -(-1)**(-ex) * 0.5 / (np.sin((-ex) * feh * 0.5)**2)
+            col[0] = -np.pi**2 / (3 * feh**2) - 1 / 6
+            col[1:] = -sign * 0.5 / np.sin(half) ** 2
         else:
-            dx = -np.pi**2 / (3 * feh**2) - (1/12) * np.ones((n, 1))
-            test_bx = -0.5 * ((-1)**ex) * np.tan(ex * feh * 0.5)**-1 / np.sin(ex * feh * 0.5)
-            test_tx = -0.5 * ((-1)**(-ex)) * np.tan((-ex) * feh * 0.5)**-1 / np.sin((-ex) * feh * 0.5)
-        
-        rng = list(range(-n+1, 1)) + list(range(n-1, 0, -1))
-        Ex = diags(
-            np.concatenate((test_bx, dx, test_tx), axis=1).T,
-            np.array(rng),
-            shape=(n, n)
-        ).toarray()
-        
-        return (feh / fe)**2 * Ex
+            # Fourier second-derivative matrix for odd N has diagonal
+            # -pi^2/(3 h^2) + 1/12 (Weideman & Reddy, 2000).
+            col[0] = -np.pi**2 / (3 * feh**2) + 1 / 12
+            col[1:] = -0.5 * sign / (np.tan(half) * np.sin(half))
+        Ex = toeplitz(col)
+
+        # Ex differentiates with respect to the sample *index*; with a sampling
+        # frequency fe the spacing is dx = 1/fe, so d2/dx2 = (fe * feh)^2 * Ex.
+        # (The previous (feh/fe)^2 gave wrong eigenvalues for every fe != 1.)
+        return (feh * fe)**2 * Ex
     
+
+    def _delta_matrix(self, n: int) -> np.ndarray:
+        """Cached (read-only) delta matrix for length ``n`` at the current ``fe``.
+
+        The matrix depends only on (n, fe), yet it used to be rebuilt on every
+        call (about half of the time of a C-SCSA search). A small per-instance
+        LRU keeps the last few sizes.
+        """
+        cache = self.__dict__.setdefault("_delta_cache", OrderedDict())
+        key = (int(n), float(self.fe))
+        D = cache.get(key)
+        if D is None:
+            D = self._create_delta_matrix(n, fe=self.fe)
+            D.setflags(write=False)
+            cache[key] = D
+            while len(cache) > 8:
+                cache.popitem(last=False)
+        else:
+            cache.move_to_end(key)
+        return D
+
+    def _scsa_core(self, y: np.ndarray, h: float, lambda_g: float, method_norm: str):
+        """Eigen-decomposition and reconstruction for a non-negative signal.
+
+        Returns ``(eigenvals, selected, kvec, psi, rec)``; the last four are
+        ``None`` when no eigenvalue lies below ``lambda_g``.
+        """
+        n = y.size
+        SC = (-(h ** 2)) * self._delta_matrix(n)        # fresh array; cache stays untouched
+        SC.flat[:: n + 1] -= y                            # SC -= diag(y) without building diag(y)
+        eigenvals, eigenvecs = np.linalg.eigh(SC)
+        mask = eigenvals < lambda_g
+        if not mask.any():
+            return eigenvals, None, None, None, None
+        selected = eigenvals[mask]
+        kvec = (lambda_g - selected) ** self._gmma
+        psi = self.normalize_eigenfunctions(eigenvecs[:, mask], dx=1.0 / self.fe,
+                                            method=method_norm)
+        Lcl = (1 / (2 * np.pi**0.5)) * (gamma(self._gmma + 1) / gamma(self._gmma + 1.5))
+        # sum_j kappa_j psi_j^2 as a mat-vec (the old code multiplied by a dense diag(kappa))
+        rec = -lambda_g + ((h / Lcl) * ((psi ** 2) @ kvec)) ** (2 / (1 + 2 * self._gmma))
+        return eigenvals, selected, kvec, psi, rec
+
+    def _reconstruct_values(self, signal: np.ndarray, h: float,
+                            lambda_g: float = 0.0, method_norm: str = 'trapezoidal') -> np.ndarray:
+        """Reconstruction only (no metrics / result object); used inside h searches."""
+        y = np.asarray(signal, dtype=float).ravel()
+        shift = None
+        if y.min() < 0:
+            shift = y.min()
+            y = y - shift
+        _, selected, _, _, rec = self._scsa_core(y, h, lambda_g, method_norm)
+        if selected is None:
+            warnings.warn("No eigenvalues below threshold. Returning original signal.")
+            rec = y
+        return rec + shift if shift is not None else rec
 
     def reconstruct(self, signal: np.ndarray, h: float = 1.0, 
                    lambda_g: Optional[float] = None, method_norm: str = 'trapezoidal') -> SCSAResult:
@@ -253,9 +344,9 @@ class SCSA1D(SCSABase):
         Parameters
         ----------
         signal : np.ndarray
-            Input signal (will be converted to positive if negative)
+            Input signal (shifted to be non-negative internally and shifted back)
         h : float, default=1.0
-            Semi-classical parameter
+            Semi-classical parameter (must be > 0)
         lambda_g : float, optional
             Lambda parameter. If None, set to 0
             
@@ -268,73 +359,49 @@ class SCSA1D(SCSABase):
             - eigenfunctions: Eigenfunctions used in reconstruction
             - num_eigenvalues: Number of eigenvalues used
             - metrics: Quality metrics dictionary
+
+        Raises
+        ------
+        ValueError
+            If ``signal`` is empty or contains NaN/inf, or if ``h`` is not > 0
+            (these previously surfaced as an opaque LinAlgError or silent NaNs).
         """
-        # Ensure signal is positive for SCSA
+        signal = np.asarray(signal, dtype=float).flatten()
+        _check_finite("signal", signal)
+        if not h > 0:
+            raise ValueError("h must be positive")
+        original_signal = signal.copy()          # metrics are reported against this
         min_signal = None
         if signal.min() < 0:
             min_signal = signal.min()
             signal = signal - min_signal
-        signal = signal.flatten()
-        # print("Signal with min value adjusted:", signal.min())
-        # print("Signal min value:", min_signal)
 
         if lambda_g is None:
             lambda_g = 0
-        
-        # Create delta matrix
-        n = len(signal)
-        D = self._create_delta_matrix(n, fe=self.fe)
-        
-        # SCSA computation
-        Y = np.diag(signal)
-        Lcl = (1 / (2 * np.pi**0.5)) * (gamma(self._gmma + 1) / gamma(self._gmma + 1.5))
-        
-        # Construct Schrödinger operator
-        SC = -(h**2)* D - Y
-        
-        # Eigenvalue decomposition
-        eigenvals, eigenvecs = np.linalg.eigh(SC)
-        
-        # Select eigenvalues below threshold
-        mask = eigenvals < lambda_g
-        #print(f"number of eigenvalues lower than zero: {np.sum(mask)}")
-        selected_eigenvals = eigenvals[mask]
-        selected_eigenvecs = eigenvecs[:, mask]
-        
-        if len(selected_eigenvals) == 0:
+
+        eigenvals, selected, kvec, psi, reconstructed = self._scsa_core(
+            signal, h, lambda_g, method_norm)
+
+        if selected is None:
             warnings.warn("No eigenvalues below threshold. Returning original signal.")
-            original = signal + min_signal if min_signal is not None else signal
             return SCSAResult(
-                reconstructed=original,
+                reconstructed=original_signal,
                 eigenvalues=eigenvals,
                 kappas=np.array([]),
                 eigenfunctions=np.array([]),
                 num_eigenvalues=0
             )
-        
-        # Compute kappa values
-        kappas = np.diag((lambda_g - selected_eigenvals)**self._gmma)
-        
-        # Normalize eigenfunctions using Simpson's rule integration
-        eigenfunctions_normalized = self.normalize_eigenfunctions(selected_eigenvecs,
-                                                                  dx=self.fe, method=method_norm
-        )
-        
-        # Reconstruct signal
-        reconstructed = -lambda_g + ((h / Lcl) * 
-                                     np.sum((eigenfunctions_normalized**2) @ kappas, axis=1)
-                                     )**(2 / (1 + 2*self._gmma))
-        if  min_signal is not None:
-            reconstructed += min_signal
-        # Compute metrics
-        metrics = self.compute_metrics(signal, reconstructed)
-        
+
+        if min_signal is not None:
+            reconstructed = reconstructed + min_signal
+        metrics = self.compute_metrics(original_signal, reconstructed)
+
         return SCSAResult(
             reconstructed=reconstructed,
             eigenvalues=eigenvals,
-            kappas=kappas,
-            eigenfunctions=eigenfunctions_normalized,
-            num_eigenvalues=len(selected_eigenvals),
+            kappas=np.diag(kvec),                # kept as a diagonal matrix for API compatibility
+            eigenfunctions=psi,
+            num_eigenvalues=len(selected),
             metrics=metrics
         )
     
@@ -458,7 +525,7 @@ class SCSA1D(SCSABase):
 
         # --- search range (normalised units) ----------------------------------
         if h_range is None:
-            integral_sqrt = float(np.trapezoid(np.sqrt(np.maximum(yn - yn.min(), 0.0)),
+            integral_sqrt = float(_trapezoid(np.sqrt(np.maximum(yn - yn.min(), 0.0)),
                                                dx=self.fe))
             h_hi = integral_sqrt / (2.0 * np.pi)          # ~2 components
             h_lo = 4.0 * integral_sqrt / (np.pi * n)      # ~n/4 components
@@ -481,7 +548,7 @@ class SCSA1D(SCSABase):
         # --- search -----------------------------------------------------------
         costs = np.empty(h_grid.size)
         for i, h in enumerate(h_grid):
-            rec = self.reconstruct(yn.copy(), h=float(h)).reconstructed
+            rec = self._reconstruct_values(yn, float(h))
             if cost_fn is None:
                 costs[i] = (np.sum((yn - rec) ** 2) / a_ref
                             + curvature_weight * _curvature(rec) / c_ref)
@@ -546,74 +613,143 @@ class SCSA2D(SCSABase):
     
     def _create_diff_matrix_2d(self, M: int) -> np.ndarray:
         """
-        Create difference matrix for 2D SCSA.
-        
+        Create the second-derivative matrix for 2D SCSA (vectorised construction).
+
         Parameters
         ----------
         M : int
             Matrix dimension
-            
+
         Returns
         -------
         np.ndarray
-            2D difference matrix
+            (M, M) matrix; identical to the 1D delta matrix with ``fe = 1``.
         """
         delta = 2 * np.pi / M
-        delta_t = 1
-        
-        # Create difference indexes matrix
-        diff_indexes = np.ones((M, M), dtype=np.int64)
-        for k in range(M):
-            for j in range(M):
-                if k != j:
-                    diff_indexes[k, j] = abs(k - j)
-        
-        D2_matrix = np.ones((M, M))
-        arg = diff_indexes * delta / 2
-        
-        if M % 2 == 0:  # Even M
-            D2_matrix = -(-1)**diff_indexes * (0.5 / (np.sin(arg)**2))
-            D2_matrix[np.eye(M, dtype=bool)] = (-np.pi**2 / (3 * delta**2)) - 1/6
-        else:  # Odd M
-            D2_matrix = (-(-1)**diff_indexes) * (0.5 * (np.cot(arg) / np.sin(arg)))
-            D2_matrix[np.eye(M, dtype=bool)] = (-np.pi**2 / (3 * delta**2)) - 1/12
-        
-        return D2_matrix * delta**2 / delta_t**2
-    
+        idx = np.abs(np.subtract.outer(np.arange(M), np.arange(M)))
+        np.fill_diagonal(idx, 1)                       # placeholder, overwritten below
+        arg = idx * delta / 2
+        sign = np.where(idx % 2 == 0, 1.0, -1.0)       # (-1)**idx
+        if M % 2 == 0:
+            D2 = -sign * (0.5 / np.sin(arg) ** 2)
+            diag = (-np.pi**2 / (3 * delta**2)) - 1 / 6
+        else:
+            D2 = -sign * (0.5 * (1.0 / (np.tan(arg) * np.sin(arg))))
+            diag = (-np.pi**2 / (3 * delta**2)) + 1 / 12   # odd-N diagonal: +1/12
+        D2[np.eye(M, dtype=bool)] = diag
+        return D2 * delta**2
+
+    def _diff_matrix(self, M: int) -> np.ndarray:
+        """Cached (read-only) version of :meth:`_create_diff_matrix_2d`."""
+        cache = self.__dict__.setdefault("_diff_cache", OrderedDict())
+        D = cache.get(M)
+        if D is None:
+            D = self._create_diff_matrix_2d(M)
+            D.setflags(write=False)
+            cache[M] = D
+            while len(cache) > 8:
+                cache.popitem(last=False)
+        else:
+            cache.move_to_end(M)
+        return D
+
     def _scsa_1d_for_2d(self, y: np.ndarray, h: float, 
                        lam: float) -> Tuple[np.ndarray, np.ndarray, int]:
         """
-        1D SCSA helper for 2D separation of variables.
-        
-        Parameters
-        ----------
-        y : np.ndarray
-            1D signal slice
-        h : float
-            Semi-classical parameter
-        lam : float
-            Lambda threshold
-            
-        Returns
-        -------
-        Tuple containing eigenvalues, eigenvectors, and count
+        1D SCSA helper for 2D separation of variables (single line).
+
+        Kept for API compatibility; the 2D reconstruction itself now uses the
+        batched :meth:`_spectra_batch`.
         """
         M = len(y)
-        D2 = self._create_diff_matrix_2d(M)
-        A = -h**2 * D2 - np.diag(0.5 * y)
-        
+        A = (-(h ** 2)) * self._diff_matrix(M)
+        A.flat[:: M + 1] -= 0.5 * y
         eigenvals, eigenvecs = eigh(A)
-        
         mask = eigenvals < lam
         mu = eigenvals[mask]
         psi_x = eigenvecs[:, mask]
         Nx = len(mu)
-        
         if Nx > 0:
             psi_x = self.normalize_eigenfunctions(psi_x, dx=1.0, method='scipy')
-        
         return mu, psi_x, Nx
-    
+
+    def _spectra_batch(self, lines: np.ndarray, h: float, lam: float,
+                       max_elems: int = 1 << 22):
+        """
+        Negative-spectrum of many 1D operators at once.
+
+        ``lines`` has shape (B, M): each row is one image row/column. Returns
+        ``(kappa, psi, counts)`` where ``kappa`` is (B, kmax) selected eigenvalues,
+        ``psi`` is (B, M, kmax) eigenfunctions normalised with Simpson's rule
+        (dx = 1), both zero-padded beyond ``counts[b]``. Eigenvalues are sorted,
+        so the selected ones are always a prefix.
+        """
+        B, M = lines.shape
+        base = (-(h ** 2)) * self._diff_matrix(M)
+        ar = np.arange(M)
+        step = max(1, max_elems // (M * M))
+        parts = []
+        for s0 in range(0, B, step):
+            blk = lines[s0:s0 + step]
+            A = np.broadcast_to(base, (blk.shape[0], M, M)).copy()
+            A[:, ar, ar] -= 0.5 * blk
+            ev, V = np.linalg.eigh(A)
+            counts = np.sum(ev < lam, axis=1)
+            k = int(counts.max()) if counts.size else 0
+            Vk = V[:, :, :k]
+            if k:
+                norms = np.sqrt(np.abs(simpson(Vk ** 2, dx=1.0, axis=1)))
+                norms = np.where(norms < 1e-15, 1.0, norms)
+                Vk = Vk / norms[:, None, :]
+            parts.append((ev[:, :k], Vk, counts))
+        kmax = max(p_[0].shape[1] for p_ in parts)
+        kappa = np.zeros((B, kmax))
+        psi = np.zeros((B, M, kmax))
+        counts_all = np.empty(B, dtype=int)
+        pos = 0
+        for ev, Vk, counts in parts:
+            nb, k = ev.shape[0], ev.shape[1]
+            kappa[pos:pos + nb, :k] = ev
+            psi[pos:pos + nb, :, :k] = Vk
+            counts_all[pos:pos + nb] = counts
+            pos += nb
+        return kappa, psi, counts_all
+
+    def _scsa2d_batch(self, imgs: np.ndarray, h: float, lam: float,
+                      max_elems: int = 1 << 22):
+        """
+        SCSA by separation of variables for a stack of non-negative images
+        ``imgs`` of shape (W, I, J). Returns the reconstructions (W, I, J) and
+        the spectra needed to build a :class:`SCSAResult`.
+        """
+        W, I, J = imgs.shape
+        kap, psi_r, Nh = self._spectra_batch(imgs.reshape(W * I, J), h, lam)
+        rho, psi_c, Mh = self._spectra_batch(
+            np.ascontiguousarray(imgs.transpose(0, 2, 1)).reshape(W * J, I), h, lam)
+        kN, kM = kap.shape[1], rho.shape[1]
+        kap = kap.reshape(W, I, kN)
+        rho = rho.reshape(W, J, kM)
+        Nh = Nh.reshape(W, I)
+        Mh = Mh.reshape(W, J)
+        # squared eigenfunctions, zeroed beyond the selected count
+        wr = (psi_r ** 2).reshape(W, I, J, kN) * (np.arange(kN) < Nh[:, :, None])[:, :, None, :]
+        wc = (psi_c ** 2).reshape(W, J, I, kM) * (np.arange(kM) < Mh[:, :, None])[:, :, None, :]
+
+        R = np.zeros((W, I, J))
+        if kN and kM:
+            wchunk = max(1, max_elems // (J * kN * kM))
+            for w0 in range(0, W, wchunk):
+                sl = slice(w0, w0 + wchunk)
+                rho_c, kap_c = rho[sl], kap[sl]
+                for i in range(I):
+                    gap = lam - (kap_c[:, i, None, :, None] + rho_c[:, :, None, :])   # (w, J, kN, kM)
+                    g = np.where(gap > 0, gap, 0.0) ** self._gmma
+                    t = np.einsum('wjn,wjnm->wjm', wr[sl, i], g)
+                    R[sl, i, :] = np.sum(t * wc[sl, :, i, :], axis=2)
+        L2gamma = 1 / (4 * np.pi) * gamma(self._gmma + 1) / gamma(self._gmma + 2)
+        rec = -lam + ((h ** 2 / L2gamma) * R) ** (1 / (1 + self._gmma))
+        return rec, (kap, Nh, psi_r.reshape(W, I, J, kN), rho, Mh, psi_c.reshape(W, J, I, kM))
+
     def reconstruct(self, image: np.ndarray, h: float = 10.0,
                    lambda_g: float = 0) -> SCSAResult:
         """
@@ -622,9 +758,9 @@ class SCSA2D(SCSABase):
         Parameters
         ----------
         image : np.ndarray
-            Input 2D image
+            Input 2D image (never modified)
         h : float, default=10.0
-            Semi-classical parameter
+            Semi-classical parameter (must be > 0)
         lambda_g : float, default=0
             Lambda threshold parameter
             
@@ -638,52 +774,36 @@ class SCSA2D(SCSABase):
             - num_eigenvalues: Total number of eigenvalues used
             - metrics: Quality metrics dictionary
         """
+        image = np.array(image, dtype=float)      # private copy: never mutate caller data
+        if image.ndim != 2:
+            raise ValueError("image must be 2-dimensional")
+        _check_finite("image", image)
+        if not h > 0:
+            raise ValueError("h must be positive")
         i_length, j_length = image.shape
-        
-        # Ensure image is positive for SCSA
+        original_image = image.copy()
+
         min_image = None
         if np.any(image < 0):
             min_image = image.min()
-            image -= min_image
-        image = image.astype(float)
+            image = image - min_image
 
-        # Initialize storage
-        kappa = [None] * i_length
-        rho = [None] * j_length
-        phi_i = [None] * i_length
-        phi_j = [None] * j_length
-        Nh = np.zeros(i_length, dtype=int)
-        Mh = np.zeros(j_length, dtype=int)
-        
-        # Compute 1D SCSA for each row and column
-        for i in range(i_length):
-            kappa[i], phi_i[i], Nh[i] = self._scsa_1d_for_2d(image[i, :], h, lambda_g)
-        
-        for j in range(j_length):
-            rho[j], phi_j[j], Mh[j] = self._scsa_1d_for_2d(image[:, j], h, lambda_g)
-        
-        # Reconstruct image
-        L2gamma = 1 / (4 * np.pi) * gamma(self._gmma + 1) / gamma(self._gmma + 2)
-        reconstructed = np.zeros((i_length, j_length))
-        
-        for i in range(i_length):
-            for j in range(j_length):
-                for n in range(Nh[i]):
-                    for m in range(Mh[j]):
-                        reconstructed[i, j] += (
-                            (lambda_g - (kappa[i][n] + rho[j][m]))**self._gmma *
-                            phi_i[i][j, n]**2 * phi_j[j][i, m]**2
-                        )
-        
-        reconstructed = -lambda_g + ((h**2 / L2gamma) * reconstructed)**(1 / (1 + self._gmma))
-        
-        # Compute metrics
-        metrics = self.compute_metrics(image, reconstructed)
-        
+        rec, (kap, Nh, psi_r, rho, Mh, psi_c) = self._scsa2d_batch(image[None], h, lambda_g)
+        reconstructed = rec[0]
+        if min_image is not None:
+            reconstructed = reconstructed + min_image   # undo the positivity shift
+
+        Nh, Mh = Nh[0], Mh[0]
+        kappa = [kap[0, i, :Nh[i]] for i in range(i_length)]
+        rho_l = [rho[0, j, :Mh[j]] for j in range(j_length)]
+        phi_i = [psi_r[0, i, :, :Nh[i]] for i in range(i_length)]
+        phi_j = [psi_c[0, j, :, :Mh[j]] for j in range(j_length)]
+        metrics = self.compute_metrics(original_image, reconstructed)
+
         return SCSAResult(
             reconstructed=reconstructed,
-            eigenvalues=[kappa, rho],
-            kappas=np.array([k for k_list in kappa if k_list is not None for k in k_list]),
+            eigenvalues=[kappa, rho_l],
+            kappas=np.concatenate(kappa) if any(len(k) for k in kappa) else np.array([]),
             eigenfunctions=[phi_i, phi_j],
             num_eigenvalues=int(np.sum(Nh) + np.sum(Mh)),
             metrics=metrics
@@ -694,6 +814,9 @@ class SCSA2D(SCSABase):
                            lambda_g: float = 0) -> np.ndarray:
         """
         Reconstruct image using windowed SCSA approach.
+
+        All windows are processed together in batched linear-algebra calls
+        instead of one Python-level reconstruction per window.
         
         Parameters
         ----------
@@ -711,27 +834,48 @@ class SCSA2D(SCSABase):
         Returns
         -------
         np.ndarray
-            Reconstructed image
+            Reconstructed image. Pixels not covered by any window (possible when
+            ``(size - window_size) % stride != 0``) keep their input values; the
+            previous implementation left them uninitialised.
         """
+        image = np.asarray(image, dtype=float)
+        if image.ndim != 2:
+            raise ValueError("image must be 2-dimensional")
+        _check_finite("image", image)
+        if not h > 0:
+            raise ValueError("h must be positive")
+        if window_size < 1 or stride < 1:
+            raise ValueError("window_size and stride must be >= 1")
         rows, cols = image.shape
-        result = np.zeros_like(image, dtype=float)
-        weight_map = np.zeros_like(image, dtype=float)
-        
-        for i in range(0, rows - window_size + 1, stride):
-            for j in range(0, cols - window_size + 1, stride):
-                window = image[i:i + window_size, j:j + window_size]
-                
-                # Process window
-                window_result = self.reconstruct(window, h, lambda_g)
-                
-                # Accumulate results with overlapping
-                result[i:i + window_size, j:j + window_size] += window_result.reconstructed
-                weight_map[i:i + window_size, j:j + window_size] += 1
-        
-        # Average overlapping regions
-        result = np.divide(result, weight_map, where=weight_map > 0)
-        
-        return result
+        if window_size > rows or window_size > cols:
+            raise ValueError("window_size must not exceed the image size")
+
+        ws = window_size
+        views = np.lib.stride_tricks.sliding_window_view(image, (ws, ws))[::stride, ::stride]
+        nwi, nwj = views.shape[:2]
+        wins = views.reshape(nwi * nwj, ws, ws)
+        mins = wins.min(axis=(1, 2))
+        shift = np.where(mins < 0, mins, 0.0)                    # per-window positivity shift
+        pos = wins - shift[:, None, None]
+
+        out = np.empty_like(pos)
+        chunk = max(1, (1 << 21) // (ws ** 3))
+        for w0 in range(0, pos.shape[0], chunk):
+            out[w0:w0 + chunk] = self._scsa2d_batch(pos[w0:w0 + chunk], h, lambda_g)[0]
+        out += shift[:, None, None]
+        out = out.reshape(nwi, nwj, ws, ws)
+
+        result = np.zeros_like(image)
+        weight_map = np.zeros_like(image)
+        for a_ in range(ws):
+            for b_ in range(ws):
+                sl = (slice(a_, a_ + (nwi - 1) * stride + 1, stride),
+                      slice(b_, b_ + (nwj - 1) * stride + 1, stride))
+                result[sl] += out[:, :, a_, b_]
+                weight_map[sl] += 1
+
+        # Average overlapping regions; uncovered pixels keep their input value
+        return np.divide(result, weight_map, out=image.copy(), where=weight_map > 0)
     
     def denoise(self, noisy_image: np.ndarray, method: str = 'windowed',
                **kwargs) -> np.ndarray:

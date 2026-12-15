@@ -1,0 +1,6 @@
+n=256 h=0.5: k=  65 | np.eigh     4.7ms | scipy evd     4.4 | scipy evr subset     6.9 | eigvalsh    2.1
+n=256 h=0.1: k= 215 | np.eigh     4.5ms | scipy evd     4.1 | scipy evr subset    20.9 | eigvalsh    2.1
+n=512 h=0.5: k= 139 | np.eigh    25.7ms | scipy evd    23.7 | scipy evr subset    32.7 | eigvalsh   11.2
+n=512 h=0.1: k= 463 | np.eigh    25.3ms | scipy evd    24.2 | scipy evr subset   105.1 | eigvalsh   11.1
+n=1024 h=0.5: k= 272 | np.eigh   220.0ms | scipy evd   204.5 | scipy evr subset   205.1 | eigvalsh  108.5
+n=1024 h=0.1: k= 903 | np.eigh   214.7ms | scipy evd   194.1 | scipy evr subset   619.4 | eigvalsh   90.6

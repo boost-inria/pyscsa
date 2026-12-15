@@ -1,0 +1,20 @@
+max abs difference between upstream and Fix 2 result objects (positive inputs, even sizes, fe=1)
+1d  .rec     4.44e-16
+1d  .ev      0.00e+00
+1d  .kap     0.00e+00
+1d  .psi2    0.00e+00
+1d  .n       0.00e+00
+1d  .m       2.13e-14
+2d  .rec     2.00e-15
+2d  .kappa   9.99e-16
+2d  .rho     1.08e-15
+2d  .kap     9.99e-16
+2d  .n       0.00e+00
+2d  .m       2.84e-14
+2d  .psi_r2  6.33e-15
+2d  .psi_c2  9.94e-15
+csc .h       0.00e+00
+csc .costs   6.66e-16
+csc .rec     4.44e-16
+csc .hv      0.00e+00
+csc .sig     0.00e+00

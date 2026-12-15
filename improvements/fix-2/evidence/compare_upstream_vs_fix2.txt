@@ -1,0 +1,21 @@
+before: /home/claude/repo/base-wt/pyscsa
+after : /home/claude/repo/pyscsa-main/pyscsa
+numpy 2.5.4, python 3.12.3, cpus 1
+
+workload                             before ms   after ms  speedup  % faster  max rel diff
+------------------------------------------------------------------------------------------
+reconstruct_1d_fresh_n256                11.52       5.42    2.13x      113%      4.43e-16
+reconstruct_1d_reused_n256               11.40       5.26    2.17x      117%      4.43e-16
+reconstruct_1d_fresh_n512                51.64      30.74    1.68x       68%      4.40e-16
+reconstruct_1d_reused_n512               53.25      29.66    1.80x       80%      4.40e-16
+reconstruct_1d_fresh_n1024              258.99     211.38    1.23x       23%      1.10e-15
+reconstruct_1d_reused_n1024             263.27     230.59    1.14x       14%      1.10e-15
+c_scsa_n256_40h                         390.88     210.10    1.86x       86%      2.24e-16
+c_scsa_n512_40h                        1748.55    1324.37    1.32x       32%      4.43e-16
+batch_30_signals_n256                   307.82     167.75    1.83x       83%      6.53e-16
+reconstruct_2d_32x32                     62.04       6.47    9.59x      859%      1.36e-14
+reconstruct_2d_64x64                    721.49      42.88   16.83x     1583%      5.82e-15
+windowed_2d_64x64_w8_s2                2642.93      82.50   32.04x     3104%      4.97e-15
+
+largest relative output difference across all workloads: 1.36e-14
+ACCURACY OK (tolerance 1e-09)

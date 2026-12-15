@@ -1,0 +1,17 @@
+FAIL  simp_integral agrees with scipy.integrate.simpson  [max |diff| over n=2..59: 4.15e-01]
+FAIL  simp_integral integrates a constant exactly  [integral of 1 over 50 samples = 4.8666666667 (exact 4.9)]
+PASS  second-derivative matrix exact for n=64 (even)  [max |D2 - exact| = 3.55e-15]
+FAIL  second-derivative matrix exact for n=65 (odd)  [max |D2 - exact| = 1.56e-03]
+PASS  second-derivative matrix exact for n=100 (even)  [max |D2 - exact| = 7.55e-15]
+FAIL  second-derivative matrix exact for n=101 (odd)  [max |D2 - exact| = 6.45e-04]
+PASS  2D difference matrix exact for M=16 (even)  [max |D2 - exact| = 7.11e-15]
+FAIL  2D difference matrix exact for M=17 (odd)  [raised AttributeError: module 'numpy' has no attribute 'cot']
+FAIL  2D difference matrix exact for M=33 (odd)  [raised AttributeError: module 'numpy' has no attribute 'cot']
+FAIL  Poschl-Teller bound states, fe=1/dx, N=512  [max relative eigenvalue error = 5.62e+01]
+FAIL  Poschl-Teller bound states, fe=1/dx, N=513  [max relative eigenvalue error = 5.62e+01]
+FAIL  1D metrics measured against the caller's (unshifted) signal  [reported MSE 5.573, true 0.149]
+FAIL  2D reconstruction works for odd image size  [raised AttributeError: module 'numpy' has no attribute 'cot']
+FAIL  2D reconstruction does not mutate its input  [input array unchanged]
+FAIL  2D reconstruction restores the positivity shift  [|mean(recon) - mean(input)| = 0.364 (positivity shift was 0.294)]
+
+3/15 checks passed
