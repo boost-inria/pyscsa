@@ -1,0 +1,72 @@
+{
+  "meta": {
+    "label": "upstream",
+    "pyscsa_file": "/home/claude/repo/base-wt/pyscsa",
+    "python": "3.12.3",
+    "numpy": "2.5.4",
+    "platform": "Linux-6.18.44-fc-v1782-x86_64-with-glibc2.39",
+    "cpu_count": 1
+  },
+  "timings": {
+    "reconstruct_1d_fresh_n256": {
+      "median_s": 0.01152326900000844,
+      "min_s": 0.011028969999983929,
+      "repeats": 7
+    },
+    "reconstruct_1d_reused_n256": {
+      "median_s": 0.011398614000000862,
+      "min_s": 0.010939194000002317,
+      "repeats": 7
+    },
+    "reconstruct_1d_fresh_n512": {
+      "median_s": 0.05164178800001196,
+      "min_s": 0.05102826899999968,
+      "repeats": 7
+    },
+    "reconstruct_1d_reused_n512": {
+      "median_s": 0.05325122999997234,
+      "min_s": 0.05145737899999858,
+      "repeats": 7
+    },
+    "reconstruct_1d_fresh_n1024": {
+      "median_s": 0.25898631799998384,
+      "min_s": 0.25807226400002037,
+      "repeats": 7
+    },
+    "reconstruct_1d_reused_n1024": {
+      "median_s": 0.2632706409999912,
+      "min_s": 0.26160118900000384,
+      "repeats": 7
+    },
+    "c_scsa_n256_40h": {
+      "median_s": 0.39088271900001814,
+      "min_s": 0.385592269,
+      "repeats": 7
+    },
+    "c_scsa_n512_40h": {
+      "median_s": 1.7485486310000056,
+      "min_s": 1.7376350289999891,
+      "repeats": 7
+    },
+    "batch_30_signals_n256": {
+      "median_s": 0.30782080800000244,
+      "min_s": 0.30471068599999285,
+      "repeats": 7
+    },
+    "reconstruct_2d_32x32": {
+      "median_s": 0.062041727999996965,
+      "min_s": 0.061611722000009195,
+      "repeats": 7
+    },
+    "reconstruct_2d_64x64": {
+      "median_s": 0.7214936210000076,
+      "min_s": 0.7062506140000266,
+      "repeats": 7
+    },
+    "windowed_2d_64x64_w8_s2": {
+      "median_s": 2.642929207999998,
+      "min_s": 2.586831579999995,
+      "repeats": 7
+    }
+  }
+}

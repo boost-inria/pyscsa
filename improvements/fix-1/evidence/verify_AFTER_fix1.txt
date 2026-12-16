@@ -1,0 +1,17 @@
+PASS  simp_integral agrees with scipy.integrate.simpson  [max |diff| over n=2..59: 1.78e-15]
+PASS  simp_integral integrates a constant exactly  [integral of 1 over 50 samples = 4.9000000000 (exact 4.9)]
+PASS  second-derivative matrix exact for n=64 (even)  [max |D2 - exact| = 3.55e-15]
+PASS  second-derivative matrix exact for n=65 (odd)  [max |D2 - exact| = 2.13e-14]
+PASS  second-derivative matrix exact for n=100 (even)  [max |D2 - exact| = 7.55e-15]
+PASS  second-derivative matrix exact for n=101 (odd)  [max |D2 - exact| = 3.64e-14]
+PASS  2D difference matrix exact for M=16 (even)  [max |D2 - exact| = 7.11e-15]
+PASS  2D difference matrix exact for M=17 (odd)  [max |D2 - exact| = 1.33e-15]
+PASS  2D difference matrix exact for M=33 (odd)  [max |D2 - exact| = 9.55e-15]
+PASS  Poschl-Teller bound states, fe=1/dx, N=512  [max relative eigenvalue error = 3.79e-06]
+PASS  Poschl-Teller bound states, fe=1/dx, N=513  [max relative eigenvalue error = 3.79e-06]
+PASS  1D metrics measured against the caller's (unshifted) signal  [reported MSE 0.149, true 0.149]
+PASS  2D reconstruction works for odd image size  [11x11 image]
+PASS  2D reconstruction does not mutate its input  [input array unchanged]
+PASS  2D reconstruction restores the positivity shift  [|mean(recon) - mean(input)| = 0.070 (positivity shift was 0.294)]
+
+15/15 checks passed

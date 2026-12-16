@@ -1,0 +1,16 @@
+int y=4.0000 int sqrt y=4.4429 int y^2=5.3333
+gamma 0.5
+  h= 0.40 N_h=259 rel L2 err=9.481e-01 | hN/(1/pi int sqrt y)=73.256  h*sum k/(int y/4)=44.706  h*sum k^3/(3/16 int y^2)=45.441
+  h= 0.20 N_h=295 rel L2 err=9.740e-01 | hN/(1/pi int sqrt y)=41.719  h*sum k/(int y/4)=22.550  h*sum k^3/(3/16 int y^2)=22.741
+  h= 0.10 N_h=329 rel L2 err=9.870e-01 | hN/(1/pi int sqrt y)=23.264  h*sum k/(int y/4)=11.324  h*sum k^3/(3/16 int y^2)=11.373
+  h= 0.05 N_h=365 rel L2 err=9.935e-01 | hN/(1/pi int sqrt y)=12.905  h*sum k/(int y/4)=5.675  h*sum k^3/(3/16 int y^2)=5.687
+gamma 1.0
+  h= 0.40 N_h=259 rel L2 err=8.458e-01
+  h= 0.20 N_h=295 rel L2 err=9.028e-01
+  h= 0.10 N_h=329 rel L2 err=9.387e-01
+  h= 0.05 N_h=365 rel L2 err=9.614e-01
+gamma 2.0
+  h= 0.40 N_h=259 rel L2 err=6.452e-01
+  h= 0.20 N_h=295 rel L2 err=7.308e-01
+  h= 0.10 N_h=329 rel L2 err=7.959e-01
+  h= 0.05 N_h=365 rel L2 err=8.452e-01
